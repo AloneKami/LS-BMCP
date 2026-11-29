@@ -1,148 +1,135 @@
 # LS-BMCP
-# Enhancing Scalability and Solution Quality for Budgeted Maximum Coverage via Problem-Oriented Local Search
 
-This repository contains the implementation accompanying the paper:
+Source code for **Problem-Oriented Local Search for the Budgeted Maximum Coverage Problem**.
 
-**Enhancing Scalability and Solution Quality for Budgeted Maximum Coverage via Problem-Oriented Local Search**
+BMCP selects subsets under a cost budget to maximize the total profit of their covered elements. This release provides two executable frontends for controlled local-search experiments, with contribution-based move evaluation, configuration control, and restricted-subspace perturbation (DeepOpt).
 
-The solver is designed for the **Budgeted Maximum Coverage Problem (BMCP)**.
+## Version and result provenance
 
----
+This release contains the shared rerun implementations used for the additional configuration-control and subset-addition studies. The previous repository implementation is preserved at [revision 79de31a](https://github.com/AloneKami/LS-BMCP/tree/79de31a2364015c868c75c743448abcf64f85712). Historical main-comparison values have not been reproduced with the new executables. Record the exact revision, instance digests, seed set, and run plan when reporting results. Details and frozen source hashes are in [PROVENANCE.md](PROVENANCE.md).
 
-## Overview
+The existing instance directories and `massive_instance_mapping.csv` are retained. No new example or instance files are included in this code update.
 
-The Budgeted Maximum Coverage Problem (BMCP) is a combinatorial optimization problem in which a subset of items must be selected under a budget constraint so as to maximize the total profit of covered elements.
+## Requirements and build
 
-This project provides a local search solver for BMCP, together with support for two input formats.
-
----
-
-## Requirements
-
-- C++ compiler with C++ support
-- CMake
-
----
-
-## Build
-
-This project can be built with CMake.
+- Linux, including Linux running in WSL on Windows, for process-CPU-time experiments.
+- GCC or Clang with C++17 and signed `__int128` support.
+- CMake 3.16 or later.
+- Python 3.10 or later for the experiment runner; only its standard library is used.
 
 ```bash
-mkdir build
-cd build
-cmake ..
-make
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+python3 scripts/run_experiments.py --help
 ```
----
 
-After compilation, an executable will be generated in the build directory.
+The executables are:
 
-## Running
+| Executable | Source | Comparison family |
+|---|---|---|
+| `build/LS-BMCP` | `src/subset_addition.cpp` | Greedy, greedy–UCB, greedy–random, and a parameterized mixture |
+| `build/LS-BMCP-controls` | `src/configuration_controls.cpp` | QNICC, ordinary CC, and tabu |
 
-The solver is executed from the command line.
+Native MSVC does not support the exact-integer score comparisons used here. The CMake configuration checks the required integer extension. Use Linux/WSL for the documented CPU budget: Microsoft CRT `clock()` has different timing semantics.
 
-## Basic Usage
+## Direct solver interface
+
+All solver options take a value. Select an existing input file through the `INSTANCE` environment variable, its type through `INPUT_TYPE`, and the output certificate through `CERTIFICATE`.
 
 ```bash
-./LS-BMCP --input_type <1|2> --data_file <instance_file> [options]
+build/LS-BMCP --input_type "$INPUT_TYPE" --data_file "$INSTANCE" \
+  --seed 1 --time_limit 900 --imax1 10000 --imax2 500 \
+  --gamma 1 --lambda 0.9 --mode mixed \
+  --greedy_pct 50 --ucb_pct 25 --certificate "$CERTIFICATE"
 ```
----
 
-### Required Arguments
+The existing `instance_small` and `instance_large` inputs use type `1` (dense incidence matrices). The `instance_massive` inputs use type `2` (sparse incidence pairs). Input subset and element identifiers are 1-based.
 
-- `--input_type <1|2>`
-  - `1`: use the first input format
-  - `2`: use the second input format
+| Option | Default | Meaning |
+|---|---:|---|
+| `--input_type` | required | `1` for dense inputs or `2` for sparse inputs |
+| `--data_file` | required | Input file path |
+| `--seed` | `1` | Unsigned random seed |
+| `--time_limit` | `900` | Search budget in process CPU seconds on Linux |
+| `--imax1` | `10000` | Consecutive non-improving main-search iteration limit |
+| `--imax2` | `500` | DeepOpt search iteration limit |
+| `--gamma` | `1` | UCB exploration coefficient |
+| `--lambda` | `0.9` | QNICC contribution-impact threshold multiplier |
+| `--certificate` | unset | Output path for the final selected-subset certificate |
+| `--verify_moves` | `0` | Set to `1` for expensive independent state checks after moves |
 
-- `--data_file <instance_file>`
-  - path to the input instance file
+The frozen solver interfaces use key/value pairs; parameter help is documented here and in the Python runner.
 
-### Optional Arguments
+### Subset-addition policies
 
-- `--seed <int>`  
-  Random seed.
+Use `build/LS-BMCP` with one of the following `--mode` values. QNICC, DeepOpt, construction, and the removal rule are fixed within this family.
 
-- `--time_limit <int>`  
-  Time limit in seconds.
+| Mode | Greedy addition | UCB addition | Uniform addition |
+|---|---:|---:|---:|
+| `greedy` | 100% | 0% | 0% |
+| `ucb` (default) | 50% | 50% | 0% |
+| `random` | 50% | 0% | 50% |
+| `mixed` | `--greedy_pct` | `--ucb_pct` | Remaining percentage |
 
-- `--imax1 <int>`  
-  Parameter `imax1`.
+For `mixed`, the defaults are `--greedy_pct 50 --ucb_pct 25`, giving 25% uniform selection. Both percentages are integers from 0 to 100 and their sum must be at most 100. Explicit percentage arguments are accepted only with `--mode mixed`. These are branch-selection probabilities, so observed counts fluctuate. All branches use QNICC-eligible candidates. Only UCB-branch additions update bandit rewards and counts.
 
-- `--imax2 <int>`  
-  Parameter `imax2`.
+### Configuration controls
 
-- `--lambda <float>`  
-  Parameter `lambda`.
+Use `build/LS-BMCP-controls --mode qnicc`, `--mode cc`, or `--mode tabu`. The default is `qnicc`. The addition rule is the 50% greedy / 50% UCB rule; DeepOpt and the other search components are fixed within this family.
 
-### Example
+- `qnicc` accumulates absolute changes in neighboring contributions. A moved subset receives `lambda` times its post-move contribution, and becomes eligible when its remaining value reaches zero.
+- `cc` clears a moved subset's eligibility flag and reactivates it after a neighboring subset moves.
+- `tabu` draws a tenure uniformly from the integers 0–9. A tabu move is admitted when it produces a feasible solution strictly better than the run's incumbent. A waiting step advances the tabu clock if all moves are blocked.
+
+QNICC and CC reset candidate restrictions when every candidate for a required move direction is excluded. Configuration restrictions apply to the main search; the DeepOpt subsearch uses its fixed locking and move rules. These controls belong to the new shared framework and should be compared with its own `qnicc` reference.
+
+## Repeated experiments
+
+The runner records its resolved plan and uses a new output directory. Existing output directories are rejected, preventing accidental replacement of earlier experiments. It runs sequentially; the full budgets below require substantial CPU time.
+
+The complete configuration-control protocol is 146 instances × 20 seeds × 3 modes:
 
 ```bash
-./LS-BMCP \
-  --input_type 1 \
-  --data_file ./instance_small/585_600_0.05_2000.txt \
-  --seed 1 \
-  --time_limit 600 \
-  --imax1 10000 \
-  --imax2 500 \
-  --lambda 0.9
+python3 scripts/run_experiments.py run --suite controls \
+  --data-root . --solver build/LS-BMCP-controls \
+  --seeds 1:20 --time-limit 900 --output results/controls-900s
 ```
----
 
-### Input Formats
+The network subset-addition comparison is 56 instances × 20 seeds × 4 modes:
 
-The solver supports two input formats.
-
-### Input Type 1
-
-The instance file should follow the format below:
 ```bash
-m=<m> n=<n> knapsack size=<C>
-
-The weight of <m> items_next
-<w_1> <w_2> ... <w_m>
-
-The profit of <n> elements_next
-<p_1> <p_2> ... <p_n>
-
-Relation matix
-<a_11> <a_12> ... <a_1n>
-...
-<am_1> <am_2> ... <a_mn>
+python3 scripts/run_experiments.py run --suite addition \
+  --data-root . --groups massive --solver build/LS-BMCP \
+  --seeds 1:20 --time-limit 900 --greedy-pct 50 --ucb-pct 25 \
+  --output results/addition-network-900s
 ```
-where:
 
-- m is the number of items,
-- n is the number of elements,
-- C is the knapsack capacity,
-- w_i is the weight of item i,
-- p_j is the profit of element j,
-- a_ij = 1 means item i covers element j, otherwise a_ij = 0.
-### Input Type 2
+Add `--dry-run` to inspect the plan without running solvers. Use `--modes` to select a subset of modes. If that subset omits the default reference, set `--reference` to one of the included modes. The group identifiers are `generated_small`, `generated_large`, and `massive`. Both frontends use `imax1=10000`, `imax2=500`, `gamma=1`, and `lambda=0.9` by default; the runner exposes the same parameters.
 
-The instance file should follow the format below:
+For selected inputs, the runner accepts `--instance PATH --input-type 1|2`, or `--manifest PATH`. A manifest contains `path,input_type` columns and can supply `label`, `group`, and raw-file `sha256` columns. Relative manifest paths are resolved against `--data-root`; they must stay within that directory. Original manifest and dataset identifiers should be recorded alongside reported results.
+
+## Validation, logs, and summaries
+
+Each run retains its invocation, full `TRACE` output, standard error, selected-subset certificate, and validated result. Certificates list space-separated, 1-based subset identifiers. The Python validator independently recomputes coverage, total cost, and objective from the input and certificate.
+
+The search timer starts after input parsing. `TRACE` records the empty solution and subsequent strict incumbent improvements. Accepted incumbent discovery times are below the configured cutoff; final validation and output can complete after that cutoff. `RESULT` reports the best feasible objective, cost, budget, time to that result, elapsed search time, and diagnostic counts.
+
+The runner checks certificates, the requested mode and seed, trace consistency, and incumbent discovery times before aggregating. Its summaries include:
+
+- `runs.csv`: per-run results.
+- `best-by-instance.csv`: Best and mean objective values, successful-seed counts, and two explicitly named time metrics. `mean_time_to_run_best_s` averages each run's own final-incumbent discovery time over all seeds. `mean_time_to_instance_best_s` averages only seeds attaining the instance-wide Best.
+- `win-tie-loss.csv`: instance counts comparing **Best**, the maximum objective over all requested seeds. A larger value is a win, equality is a tie, and a smaller value is a loss. Counts do not by themselves establish statistical significance.
+
+The default references are `mixed` for subset-addition comparisons and `qnicc` for configuration-control comparisons. Summaries keep the two families separate. Regenerate them from a completed output directory with:
+
 ```bash
-<m> <n> <line> <C>
-<u_1> <v_1>
-<u_2> <v_2>
-...
-<u_line> <v_line>
-<w_1> <w_2> ... <w_m>
-<p_1> <p_2> ... <p_n>
+python3 scripts/run_experiments.py summarize --output results/addition-network-900s
 ```
 
-where:
+## Checks
 
-- m is the number of items,
-- n is the number of elements,
-- line is the number of item-element relations,
-- C is the knapsack capacity,
-- each pair (u, v) means item u covers element v,
-- the next line gives the weights of all items,
-- the final line gives the profits of all elements.
+```bash
+python3 -m unittest discover -s tests -v
+```
 
-For the massive instances, the first two numbers in the instance name denote \(n_1\) and \(n_2\), respectively. Their correspondence is listed in `massive_instance_mapping.csv`.
-
-## Output
-
-The program prints the solution information through the solver output routine after the search procedure finishes.
+Tests generate temporary inputs and do not add example instances to the repository. Keep run directories, compiler versions, source revisions, and verification records with any new computational results.
